@@ -53,9 +53,29 @@ These don't need to be closed and aren't reported:
 - `(*httptest.ResponseRecorder).Result`;
 - the read side of `io.Pipe`;
 - `debug/elf.NewFile` and its `macho`, `pe` and `plan9obj` siblings, whose `Close` has no effect;
-- getters: functions of the current package that only return a field, a parameter or a package variable, and methods of other packages (or interface methods) with no parameters whose name doesn't start with an acquiring verb like `Open`, `New`, `Dial`, `Accept`, `Next` or `Get` (so `(*tls.Conn).NetConn()` is a getter, `listener.Accept()` is not).
+- getters: functions of the current package that only return a field, a parameter or a package variable, and methods of other packages (or interface methods) with no parameters whose name doesn't start with an acquiring verb like `Open`, `New`, `Dial`, `Accept`, `Next` or `Get` (so `(*tls.Conn).NetConn()` is a getter, `listener.Accept()` is not);
+- functions of the current package that release what they return on every path, like a helper that reads and closes a response body but still returns the response for its status code.
 
 Generated files are skipped.
+
+### Checking every path (experimental)
+
+With `-check-paths`, a closer that is closed somewhere must also be closed on every path that returns after obtaining it. This catches the most common leak, an early return before the deferred `Close`:
+
+```go
+res, err := http.Get(url)
+if err != nil {
+	return err
+}
+if res.StatusCode != http.StatusOK {
+	return errBadStatus // res.Body is not closed on the path that returns here
+}
+defer res.Body.Close()
+```
+
+It also catches a loop that skips to its next iteration without closing what it obtained, as in a retry loop that gives up on a response.
+
+Paths where the error returned with the closer is non-nil (`err != nil`, `errors.Is(err, …)`, while `err` isn't reassigned) or where the closer is `nil` are ignored, as are paths that end in `panic`, `os.Exit`, `log.Fatal` or `t.Fatal`. Writers whose `Close` only flushes data (`gzip.Writer`, `zip.Writer`, `multipart.Writer`, …) aren't checked on error paths, where their output is discarded anyway.
 
 ### Performance
 

@@ -37,3 +37,20 @@ func Test(t *testing.T) {
 
 	analysistest.Run(t, path, Analyzer, samplePackages...)
 }
+
+// TestCheckPaths runs the path-sensitive check. The other samples must not
+// get any new report from it.
+func TestCheckPaths(t *testing.T) {
+	path, err := filepath.Abs("../samples")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Analyzer.Flags.Set("check-paths", "true"); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = Analyzer.Flags.Set("check-paths", "false") })
+
+	analysistest.Run(t, path, Analyzer, append([]string{"paths"}, samplePackages...)...)
+}

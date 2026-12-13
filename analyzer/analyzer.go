@@ -38,11 +38,20 @@ type checker struct {
 	infoCache   typeutil.Map
 	borrowCache map[borrowKey]bool
 	funcDecls   map[*types.Func]*ast.FuncDecl
+	ins         *inspector.Inspector
+	// releasedCache records which results of functions of the current
+	// package are already released when they're returned.
+	releasedCache map[borrowKey]bool
 }
 
 func run(pass *analysis.Pass) (interface{}, error) {
 	ins := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	c := &checker{pass: pass, borrowCache: map[borrowKey]bool{}}
+	c := &checker{
+		pass:          pass,
+		ins:           ins,
+		borrowCache:   map[borrowKey]bool{},
+		releasedCache: map[borrowKey]bool{},
+	}
 
 	generated := map[*ast.File]bool{}
 	for _, f := range pass.Files {

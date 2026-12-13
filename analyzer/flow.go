@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -8,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/ast/edge"
 	"golang.org/x/tools/go/ast/inspector"
+	"golang.org/x/tools/go/cfg"
 	"golang.org/x/tools/go/types/typeutil"
 )
 
@@ -25,6 +27,20 @@ type funcCtx struct {
 	// uses maps each local variable to the identifiers that use it. It is
 	// built lazily, only for functions that obtain a closer.
 	uses map[types.Object][]inspector.Cursor
+	// releases, when not nil, collects the positions where the closer being
+	// followed is released, and makes objConsumed look at every use.
+	releases *[]token.Pos
+	// cfgs caches the control flow graph of each function body.
+	cfgs map[*ast.BlockStmt]*cfg.CFG
+}
+
+// mark records n as a place where the closer is released, and returns true.
+func (fc *funcCtx) mark(n ast.Node) bool {
+	if fc.releases != nil {
+		*fc.releases = append(*fc.releases, n.Pos())
+	}
+
+	return true
 }
 
 func (fc *funcCtx) usesOf(obj types.Object) []inspector.Cursor {
@@ -197,16 +213,24 @@ func (fc *funcCtx) checkTarget(assign inspector.Cursor, target ast.Expr, rc resu
 	}
 
 	if rc.info.direct {
+		desc := fmt.Sprintf("%s (%s)", id.Name, rc.typ.String())
+
 		if obj == nil || !fc.objConsumed(obj, "", map[types.Object]bool{}) {
-			fc.c.pass.Reportf(id.Pos(), "%s (%s) was not closed", id.Name, rc.typ.String())
+			fc.c.pass.Reportf(id.Pos(), "%s was not closed", desc)
+		} else if checkPaths {
+			fc.checkPaths(assign, id, obj, "", desc, rc.typ)
 		}
 
 		return
 	}
 
 	for _, f := range rc.info.fields {
+		desc := fmt.Sprintf("%s.%s (%s)", id.Name, f.Name(), f.Type().String())
+
 		if obj == nil || !fc.objConsumed(obj, f.Name(), map[types.Object]bool{}) {
-			fc.c.pass.Reportf(id.Pos(), "%s.%s (%s) was not closed", id.Name, f.Name(), f.Type().String())
+			fc.c.pass.Reportf(id.Pos(), "%s was not closed", desc)
+		} else if checkPaths {
+			fc.checkPaths(assign, id, obj, f.Name(), desc, f.Type())
 		}
 	}
 }
@@ -331,13 +355,19 @@ func (fc *funcCtx) objConsumed(obj types.Object, field string, seen map[types.Ob
 
 	seen[obj] = true
 
+	found := false
+
 	for _, use := range fc.usesOf(obj) {
 		if fc.consumed(use, field, seen) || fc.capturedByEscapingClosure(use, obj, seen) {
-			return true
+			if fc.releases == nil {
+				return true
+			}
+
+			found = true
 		}
 	}
 
-	return false
+	return found
 }
 
 // capturedByEscapingClosure reports whether the use of obj at cur is inside a
@@ -377,9 +407,9 @@ func (fc *funcCtx) consumed(cur inspector.Cursor, field string, seen map[types.O
 
 		// f.Close() or a method value like f.Close; other methods like
 		// f.Read don't release the resource
-		return isReleaseMethod(fc.c.pass.TypesInfo.TypeOf(cur.Node().(ast.Expr)), p.Sel.Name)
+		return isReleaseMethod(fc.c.pass.TypesInfo.TypeOf(cur.Node().(ast.Expr)), p.Sel.Name) && fc.mark(p)
 	case *ast.ReturnStmt:
-		return true
+		return fc.mark(p)
 	case *ast.CallExpr:
 		if kind == edge.CallExpr_Fun {
 			return false
@@ -390,13 +420,13 @@ func (fc *funcCtx) consumed(cur inspector.Cursor, field string, seen map[types.O
 			return fc.consumed(pcur, field, seen)
 		}
 
-		return fc.argTakesOwnership(pcur, idx)
+		return fc.argTakesOwnership(pcur, idx) && fc.mark(p)
 	case *ast.CompositeLit, *ast.KeyValueExpr:
 		// stored in a struct, slice or map
-		return true
+		return fc.mark(p)
 	case *ast.UnaryExpr:
 		// its address is taken: it can be closed through the pointer
-		return p.Op == token.AND
+		return p.Op == token.AND && fc.mark(p)
 	case *ast.TypeAssertExpr, *ast.StarExpr:
 		// *p copies the value holding the closer: follow the copy
 		return fc.consumed(pcur, field, seen)
@@ -406,7 +436,7 @@ func (fc *funcCtx) consumed(cur inspector.Cursor, field string, seen map[types.O
 		}
 
 		if len(p.Lhs) != len(p.Rhs) {
-			return true
+			return fc.mark(p)
 		}
 
 		return fc.assignedConsumed(pcur, p.Lhs[idx], field, seen)
@@ -417,7 +447,7 @@ func (fc *funcCtx) consumed(cur inspector.Cursor, field string, seen map[types.O
 
 		return fc.assignedConsumed(pcur, p.Names[idx], field, seen)
 	case *ast.SendStmt:
-		return kind == edge.SendStmt_Value
+		return kind == edge.SendStmt_Value && fc.mark(p)
 	case *ast.BinaryExpr, *ast.IndexExpr, *ast.IndexListExpr, *ast.SliceExpr,
 		*ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.CaseClause, *ast.ExprStmt,
 		*ast.IncDecStmt, *ast.RangeStmt, *ast.ForStmt:
@@ -427,7 +457,7 @@ func (fc *funcCtx) consumed(cur inspector.Cursor, field string, seen map[types.O
 
 	// an unexpected context: assume the closer is handed off rather than
 	// report a false positive
-	return true
+	return fc.mark(pcur.Node())
 }
 
 // assignedConsumed follows a closer assigned to lhs.
@@ -435,7 +465,7 @@ func (fc *funcCtx) assignedConsumed(assign inspector.Cursor, lhs ast.Expr, field
 	id, ok := ast.Unparen(lhs).(*ast.Ident)
 	if !ok {
 		// stored in a field, a map or through a pointer
-		return true
+		return fc.mark(assign.Node())
 	}
 
 	if id.Name == "_" {
@@ -444,7 +474,7 @@ func (fc *funcCtx) assignedConsumed(assign inspector.Cursor, lhs ast.Expr, field
 
 	obj := fc.c.pass.TypesInfo.ObjectOf(id)
 	if obj == nil || !fc.isLocal(assign, obj) {
-		return true
+		return fc.mark(assign.Node())
 	}
 
 	return fc.objConsumed(obj, field, seen)

@@ -326,7 +326,7 @@ func (c *checker) filterOwnedResults(fn *types.Func, results []resultCloser) []r
 		kept := results[:0:0]
 
 		for _, r := range results {
-			if !c.returnsBorrowed(fn, r.index) {
+			if !c.returnsBorrowed(fn, r.index) && !c.returnsReleased(fn, r.index, r.info) {
 				kept = append(kept, r)
 			}
 		}

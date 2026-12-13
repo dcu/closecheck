@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"debug/elf"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/ioutil"
 	"mime/multipart"
@@ -310,6 +311,37 @@ func useCachedConn() {
 	if err != nil {
 		return
 	}
+}
+
+// the helper reads and closes the body, and returns the response for its
+// status and headers (seen in the wild)
+func readBody(res *http.Response) ([]byte, error) {
+	defer res.Body.Close()
+
+	return io.ReadAll(res.Body)
+}
+
+func execute(req *http.Request) ([]byte, *http.Response, error) {
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("execute: %w", err)
+	}
+
+	body, err := readBody(res)
+	if err != nil {
+		return nil, res, err
+	}
+
+	return body, res, nil
+}
+
+func useExecute(req *http.Request) int {
+	_, res, err := execute(req)
+	if err != nil {
+		return 0
+	}
+
+	return res.StatusCode
 }
 
 func main() {}

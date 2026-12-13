@@ -4,6 +4,7 @@ package main
 import (
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -128,6 +129,33 @@ func associate() error {
 	}
 
 	return nil
+}
+
+// the helper only releases the response on its error path: callers own it
+// on success
+func drain(res *http.Response) {
+	_ = res.Body.Close()
+}
+
+func doChecked(req *http.Request) (*http.Response, error) {
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+
+	if res.StatusCode != http.StatusOK {
+		drain(res)
+
+		return nil, errors.New("bad status")
+	}
+
+	return res, nil
+}
+
+func useChecked(req *http.Request) error {
+	_, err := doChecked(req) // want `_.Body \(io.ReadCloser\) was not closed`
+
+	return err
 }
 
 // a closure that doesn't escape doesn't own what it captures

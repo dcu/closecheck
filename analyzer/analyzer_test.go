@@ -7,9 +7,33 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 )
 
-func Test(t *testing.T) {
-	path, _ := filepath.Abs("../samples")
+var samplePackages = []string{
+	"anonymous-close",
+	"global-var",
+	"http-response-assigned",
+	"http-response-external-closer",
+	"http-response-funclit",
+	"http-response-ignored",
+	"http-response-nopcloser",
+	"http-response-not-assigned",
+	"http-response-on-defer-statement",
+	"http-response-on-go-statement",
+	"http-response-return",
+	"multi-assign",
+	"struct-field",
+	"testhelper",
+	"fp-control-flow",
+	"fp-escape",
+	"fp-generated",
+	"fp-ownership",
+	"tp-leaks",
+}
 
-	//analysistest.Run(t, path, Analyzer, "http-response-external-closer")
-	analysistest.Run(t, path, Analyzer, "http-response-ignored", "http-response-not-assigned", "multi-assign", "http-response-on-go-statement", "http-response-on-defer-statement", "http-response-nopcloser", "global-var") // FIXME: "http-response-assigned",
+func Test(t *testing.T) {
+	path, err := filepath.Abs("../samples")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	analysistest.Run(t, path, Analyzer, samplePackages...)
 }

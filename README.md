@@ -4,10 +4,8 @@
 
 ## Install
 
-You can get `closecheck` by `go get` command.
-
 ```bash
-$ go get -u github.com/dcu/closecheck
+$ go install github.com/dcu/closecheck@latest
 ```
 
 ## QuickStart
@@ -28,4 +26,37 @@ _, err := http.Get("https://www.google.com")
 ```
 Because the response body must be closed.
 
-The checker detects whether the returned struct has a field that implements `io.Closer` or not. In the previous case the `*http.Response` struct has a field called `Body` which implements `io.Closer`
+The checker detects whether the returned struct has a field that implements `io.Closer` or not. In the previous case the `*http.Response` struct has a field called `Body` which implements `io.Closer`. Structs that have their own `Close` method, and `*http.Request` (whose body is closed by the transport or the server), are not checked field by field.
+
+### What counts as closed
+
+A value is considered handled, and isn't reported, when anywhere in the enclosing function (including closures, loops and branches):
+
+- its `Close` or `CloseWithError` method is called, or used as a method value (`defer must(f.Close)`);
+- it's returned, or assigned to a named result;
+- it's stored somewhere that outlives the function: a struct, slice or map literal, a field, a map or slice element, a package variable, a channel, or `append`;
+- it's passed to a function whose parameter is itself a closer (`func closeIt(c io.Closer)`, `func drain(res *http.Response)`), a type parameter, or a non-variadic `interface{}`;
+- its address is taken;
+- the call also returns a function (`conn, cleanup := setup()`), which is assumed to close it;
+- it's discarded explicitly with `_ = f()`.
+
+Assignments to other local variables are followed: `body := res.Body; defer body.Close()` is fine.
+
+Variables are tracked by identity, so shadowed variables with the same name don't mask each other, and every leak in a function is reported, not only the first one.
+
+### Closers the caller doesn't own
+
+These don't need to be closed and aren't reported:
+
+- `io.NopCloser`, `ioutil.NopCloser`;
+- the pipes of `(*exec.Cmd).StdoutPipe`, `StderrPipe` and `StdinPipe`, which `Wait` closes;
+- `(*httptest.ResponseRecorder).Result`;
+- the read side of `io.Pipe`;
+- `debug/elf.NewFile` and its `macho`, `pe` and `plan9obj` siblings, whose `Close` has no effect;
+- getters: functions of the current package that only return a field, a parameter or a package variable, and methods of other packages (or interface methods) with no parameters whose name doesn't start with an acquiring verb like `Open`, `New`, `Dial`, `Accept`, `Next` or `Get` (so `(*tls.Conn).NetConn()` is a getter, `listener.Accept()` is not).
+
+Generated files are skipped.
+
+### Performance
+
+`closecheck` doesn't use analysis facts, so drivers like `go vet`, `golangci-lint` and the standalone binary only analyze the packages being checked, loading their dependencies from export data instead of type-checking them from source.

@@ -1,61 +1,75 @@
+// Package analyzer implements closecheck, which reports io.Closer values
+// returned by function calls that are never closed.
 package analyzer
 
 import (
+	"go/ast"
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/ast/inspector"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
-var (
-	// Analyzer defines the analyzer for closecheck
-	Analyzer = &analysis.Analyzer{
-		Name:      "closecheck",
-		Doc:       "check that any io.Closer in return a value is closed",
-		Run:       run,
-		Requires:  []*analysis.Analyzer{inspect.Analyzer},
-		FactTypes: []analysis.Fact{new(ioCloserFunc)},
-	}
-
-	closerType          *types.Interface
-	printStatementsMode bool
-)
-
-type isCloser struct {
+// Analyzer defines the analyzer for closecheck.
+//
+// It uses no facts, so drivers only need to analyze the packages being
+// checked, not all of their dependencies.
+var Analyzer = &analysis.Analyzer{
+	Name:     "closecheck",
+	Doc:      "check that any io.Closer in a return value is closed",
+	URL:      "https://github.com/dcu/closecheck",
+	Run:      run,
+	Requires: []*analysis.Analyzer{inspect.Analyzer},
 }
 
-func (c *isCloser) AFact() {}
+// printStatementsMode is kept so that existing command lines that pass the
+// flag keep working; it has no effect.
+var printStatementsMode bool
+
+func init() {
+	Analyzer.Flags.BoolVar(&printStatementsMode, "print-statements", false, "deprecated: no effect")
+}
+
+// checker holds the per-package state.
+type checker struct {
+	pass        *analysis.Pass
+	infoCache   typeutil.Map
+	borrowCache map[borrowKey]bool
+	funcDecls   map[*types.Func]*ast.FuncDecl
+}
 
 func run(pass *analysis.Pass) (interface{}, error) {
-	fVisitor := &FunctionVisitor{pass: pass}
-	funcs := fVisitor.findFunctionsThatReceiveAnIOCloser()
+	ins := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	c := &checker{pass: pass, borrowCache: map[borrowKey]bool{}}
 
-	aVisitor := &AssignVisitor{pass: pass, closerFuncs: funcs, localGlobalVars: fVisitor.localGlobalVars}
-	aVisitor.checkFunctionsThatAssignCloser()
+	generated := map[*ast.File]bool{}
+	for _, f := range pass.Files {
+		if ast.IsGenerated(f) {
+			generated[f] = true
+		}
+	}
+
+	for fileCur := range ins.Root().Children() {
+		if generated[fileCur.Node().(*ast.File)] {
+			continue
+		}
+
+		for declCur := range fileCur.Preorder((*ast.FuncDecl)(nil)) {
+			if declCur.Node().(*ast.FuncDecl).Body == nil {
+				continue
+			}
+
+			fc := &funcCtx{c: c, decl: declCur}
+
+			for callCur := range declCur.Preorder((*ast.CallExpr)(nil)) {
+				if closers := c.callResultClosers(callCur.Node().(*ast.CallExpr)); len(closers) > 0 {
+					fc.checkCall(callCur, closers)
+				}
+			}
+		}
+	}
 
 	return nil, nil
-}
-
-func init() {
-	Analyzer.Flags.BoolVar(&printStatementsMode, "print-statements", false, "print program trace")
-}
-
-// init finds the io.Closer interface
-func init() {
-	cfg := &packages.Config{Mode: packages.NeedDeps | packages.NeedTypes, Tests: false}
-
-	pkgs, err := packages.Load(cfg, "io")
-	if err != nil {
-		panic(err)
-	}
-
-	if len(pkgs) != 1 {
-		panic("couldn't load io package")
-	}
-
-	closerType = pkgs[0].Types.Scope().Lookup("Closer").Type().Underlying().(*types.Interface)
-	if closerType == nil {
-		panic("io.Closer not found")
-	}
 }

@@ -1,40 +1,35 @@
 package analyzer
 
 import (
-	"path/filepath"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
+	"golang.org/x/tools/go/analysis"
+	analysischecker "golang.org/x/tools/go/analysis/checker"
+	"golang.org/x/tools/go/packages"
 )
 
-type benchmarkT struct {
-	*testing.B
-}
-
-func (bt *benchmarkT) Errorf(format string, args ...interface{}) {
-	bt.Fatalf(format, args...)
-}
-
+// BenchmarkAnalyzer measures the analysis of a few large standard library
+// packages, loaded once, so that package loading isn't measured.
 func BenchmarkAnalyzer(b *testing.B) {
-	samplesPath, err := filepath.Abs("../samples")
+	cfg := &packages.Config{
+		Mode: packages.LoadSyntax,
+	}
+
+	pkgs, err := packages.Load(cfg, "net/http", "os/exec", "database/sql", "archive/zip", "net/http/httputil")
 	if err != nil {
-		b.Fatalf("Failed to get samples path: %v", err)
+		b.Fatal(err)
 	}
 
-	samplePackages := []string{
-		"http-response-ignored",
-		"http-response-not-assigned",
-		"multi-assign",
-		"http-response-on-go-statement",
-		"http-response-on-defer-statement",
-		"http-response-nopcloser",
-		"global-var",
+	if packages.PrintErrors(pkgs) > 0 {
+		b.Fatal("failed to load packages")
 	}
 
-	bt := &benchmarkT{B: b}
-
+	b.ReportAllocs()
 	b.ResetTimer()
+
 	for i := 0; i < b.N; i++ {
-		analysistest.Run(bt, samplesPath, Analyzer, samplePackages...)
+		if _, err := analysischecker.Analyze([]*analysis.Analyzer{Analyzer}, pkgs, &analysischecker.Options{Sequential: true}); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

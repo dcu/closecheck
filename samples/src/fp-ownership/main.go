@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/tls"
@@ -18,6 +19,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+
+	"golang.org/x/image/font"
 )
 
 func closeQuietly(c io.Closer) {
@@ -331,3 +334,27 @@ func useExecute(req *http.Request) int {
 }
 
 func main() {}
+
+// the body of a response read from a connection only drains the reader when
+// closed: the connection is released by whoever owns it
+func readConnectResponse(conn net.Conn) error {
+	res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		return err
+	}
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("refused: %s", res.Status)
+	}
+
+	return nil
+}
+
+// closing a font face releases nothing
+func fontFace() font.Face {
+	return font.NewFace()
+}
+
+func drawWithFace() {
+	face := fontFace()
+	_ = face
+}

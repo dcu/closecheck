@@ -152,6 +152,51 @@ func errorsIs(path string) error {
 	return f.Close()
 }
 
+// isConflict is only true when err isn't nil
+func isConflict(err error) bool {
+	return err != nil && err.Error() == "conflict"
+}
+
+// isLocked is only true when err isn't nil, through another helper
+func isLocked(err error) bool {
+	return isConflict(err) || errors.Is(err, os.ErrPermission)
+}
+
+// shouldGiveUp is true when err is nil too
+func shouldGiveUp(err error) bool {
+	return err == nil || err.Error() == "fatal"
+}
+
+// a helper of this package that is only true for a non-nil error guards like
+// err != nil does
+func errGuardHelper(path string) error {
+	f, err := os.Open(path)
+	if isConflict(err) {
+		return nil
+	}
+	if isLocked(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	return f.Close()
+}
+
+// a helper that is also true for a nil error doesn't guard anything
+func notAnErrGuardHelper(path string) error {
+	f, err := os.Open(path) // want `f \(\*os.File\) is not closed on the path that returns at line 191`
+	if shouldGiveUp(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	return f.Close()
+}
+
 // the closer is nil-checked
 func nilChecked(path string) {
 	f, _ := os.Open(path)

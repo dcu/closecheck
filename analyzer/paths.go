@@ -329,6 +329,12 @@ func (pc *pathCheck) excludedWhen(cond ast.Expr, value, errGuard bool) bool {
 			if (name == "errors.Is" || name == "errors.As") && value && errGuard && pc.isErr(e.Args[0]) {
 				return true
 			}
+
+			// a helper of this package like isConflict(err), whose body
+			// is only true when err isn't nil
+			if value && errGuard && pc.fc.c.guardsNonNilError(fn, pc.errArgIndex(e.Args), 0) {
+				return true
+			}
 		}
 	case *ast.UnaryExpr:
 		if e.Op == token.NOT {
@@ -381,6 +387,94 @@ func comparedWithNil(info *types.Info, e *ast.BinaryExpr) (ast.Expr, bool) {
 	}
 
 	return nil, false
+}
+
+// errArgIndex returns the index of the tracked error among args, or -1.
+func (pc *pathCheck) errArgIndex(args []ast.Expr) int {
+	for i, arg := range args {
+		if pc.isErr(arg) {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// maxGuardDepth bounds how deep guardsNonNilError follows helpers that call
+// other helpers.
+const maxGuardDepth = 3
+
+// guardsNonNilError reports whether fn is a function of this package whose
+// body is a single return of an expression that is only true when its
+// parameter at index param is a non-nil error, like
+//
+//	func isConflict(err error) bool {
+//		return err != nil && strings.Contains(err.Error(), "conflict")
+//	}
+func (c *checker) guardsNonNilError(fn *types.Func, param, depth int) bool {
+	if param < 0 || depth > maxGuardDepth {
+		return false
+	}
+
+	decl := c.funcDecl(fn)
+	if decl == nil || decl.Body == nil || len(decl.Body.List) != 1 {
+		return false
+	}
+
+	ret, ok := decl.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+
+	sig := fn.Signature()
+	if param >= sig.Params().Len() {
+		return false
+	}
+
+	return c.trueOnlyWhenNonNil(ret.Results[0], sig.Params().At(param), depth)
+}
+
+// trueOnlyWhenNonNil reports whether e being true implies that v isn't nil.
+func (c *checker) trueOnlyWhenNonNil(e ast.Expr, v *types.Var, depth int) bool {
+	info := c.pass.TypesInfo
+
+	isV := func(x ast.Expr) bool {
+		id, ok := ast.Unparen(x).(*ast.Ident)
+
+		return ok && info.ObjectOf(id) == v
+	}
+
+	switch e := ast.Unparen(e).(type) {
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.LAND:
+			return c.trueOnlyWhenNonNil(e.X, v, depth) || c.trueOnlyWhenNonNil(e.Y, v, depth)
+		case token.LOR:
+			return c.trueOnlyWhenNonNil(e.X, v, depth) && c.trueOnlyWhenNonNil(e.Y, v, depth)
+		case token.NEQ:
+			other, ok := comparedWithNil(info, e)
+
+			return ok && isV(other)
+		}
+	case *ast.CallExpr:
+		fn, ok := typeutil.Callee(info, e).(*types.Func)
+		if !ok {
+			return false
+		}
+
+		name := fn.FullName()
+		if (name == "errors.Is" || name == "errors.As") && len(e.Args) > 0 && isV(e.Args[0]) {
+			return true
+		}
+
+		for i, arg := range e.Args {
+			if isV(arg) {
+				return c.guardsNonNilError(fn, i, depth+1)
+			}
+		}
+	}
+
+	return false
 }
 
 func (pc *pathCheck) isErr(e ast.Expr) bool {

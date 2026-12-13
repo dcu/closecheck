@@ -57,6 +57,9 @@ var ignoredCallees = map[string][]int{
 	"debug/plan9obj.NewFile": nil,
 	// It wraps the request body, which the server closes.
 	"net/http.MaxBytesReader": nil,
+	// The body reads from the caller's reader: closing it only drains it,
+	// and the connection is released by whoever owns the reader.
+	"net/http.ReadResponse": nil,
 	// The reader closes the previous part when moving to the next one.
 	"(*mime/multipart.Reader).NextPart":    nil,
 	"(*mime/multipart.Reader).NextRawPart": nil,
@@ -109,6 +112,28 @@ var ownershipSinks = map[string]bool{
 	"(*net/http.Client).Post":        true,
 }
 
+// noopCloseTypes have a Close method that releases nothing. For an interface
+// this holds for every implementation in its module: every font.Face of
+// golang.org/x/image returns nil from Close.
+var noopCloseTypes = map[string]bool{
+	"golang.org/x/image/font.Face":           true,
+	"golang.org/x/image/font/opentype.Face":  true,
+	"golang.org/x/image/font/basicfont.Face": true,
+}
+
+func isNoopCloser(t types.Type) bool {
+	if ptr, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return false
+	}
+
+	return noopCloseTypes[named.Obj().Pkg().Path()+"."+named.Obj().Name()]
+}
+
 // ignoredStructs have io.Closer fields that the holder doesn't own.
 var ignoredStructs = map[string]bool{
 	// The body of an outgoing request is closed by the transport, and the
@@ -157,6 +182,10 @@ func (c *checker) typeCloserInfo(t types.Type) closerInfo {
 
 func computeCloserInfo(t types.Type) closerInfo {
 	if _, ok := t.(*types.TypeParam); ok {
+		return closerInfo{}
+	}
+
+	if isNoopCloser(t) {
 		return closerInfo{}
 	}
 

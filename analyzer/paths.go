@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 
+	"golang.org/x/tools/go/ast/edge"
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/cfg"
 	"golang.org/x/tools/go/types/typeutil"
@@ -100,7 +101,9 @@ type pathCheck struct {
 	errObj   types.Object // the error returned along with the closer
 	start    ast.Node     // the statement that obtains the closer
 	releases []token.Pos
-	visited  map[visitKey]bool
+	// reassigns are the statements that assign obj another value
+	reassigns map[ast.Node]bool
+	visited   map[visitKey]bool
 }
 
 type visitKey struct {
@@ -155,15 +158,23 @@ func (fc *funcCtx) checkPaths(assign inspector.Cursor, id *ast.Ident, obj types.
 	}
 
 	pc.start = start
+	pc.reassigns = fc.reassignments(start, obj)
 
-	switch exit := pc.leak(block, idx+1, pc.errObj != nil).(type) {
-	case nil:
-	case *ast.ReturnStmt:
-		line := fc.c.pass.Fset.Position(exit.Pos()).Line
-		fc.c.pass.Reportf(id.Pos(), "%s is not closed on the path that returns at line %d", desc, line)
-	default:
+	exit := pc.leak(block, idx+1, pc.errObj != nil)
+	if exit == nil {
+		return
+	}
+
+	line := fc.c.pass.Fset.Position(exit.Pos()).Line
+
+	switch {
+	case pc.reassigns[exit]:
+		fc.c.pass.Reportf(id.Pos(), "%s is not closed before it's reassigned at line %d", desc, line)
+	case exit == start:
 		// the path loops back to where the closer is obtained
 		fc.c.pass.Reportf(id.Pos(), "%s is not closed before the next iteration of the loop", desc)
+	default:
+		fc.c.pass.Reportf(id.Pos(), "%s is not closed on the path that returns at line %d", desc, line)
 	}
 }
 
@@ -236,7 +247,7 @@ func (pc *pathCheck) leak(b *cfg.Block, idx int, errGuard bool) ast.Node {
 			return nil
 		}
 
-		if _, ok := n.(*ast.ReturnStmt); ok || n == pc.start {
+		if _, ok := n.(*ast.ReturnStmt); ok || n == pc.start || pc.reassigns[n] {
 			return n
 		}
 
@@ -572,4 +583,104 @@ func (fc *funcCtx) releasedBeforeReturn(declCur inspector.Cursor, v *types.Var, 
 	}
 
 	return pc.leak(block, idx+1, pc.errObj != nil) == nil
+}
+
+// reassignments returns the statements, other than assign, that assign a
+// new value to obj.
+func (fc *funcCtx) reassignments(assign ast.Node, obj types.Object) map[ast.Node]bool {
+	var found map[ast.Node]bool
+
+	for _, use := range fc.usesOf(obj) {
+		pcur, kind, _ := parentSkippingParens(use)
+		if kind != edge.AssignStmt_Lhs || pcur.Node() == assign {
+			continue
+		}
+
+		if found == nil {
+			found = map[ast.Node]bool{}
+		}
+
+		found[pcur.Node()] = true
+	}
+
+	return found
+}
+
+// releasedBeforeReassigned reports whether the closer that assign stores in
+// obj can reach a release before obj is assigned another value. ok is false
+// when it can't tell, or when obj is never reassigned.
+func (fc *funcCtx) releasedBeforeReassigned(assign inspector.Cursor, obj types.Object, field string) (released, ok bool) {
+	reassigns := fc.reassignments(assign.Node(), obj)
+	if len(reassigns) == 0 {
+		return false, false
+	}
+
+	var releases []token.Pos
+
+	fc.releases = &releases
+	fc.objConsumed(obj, field, map[types.Object]bool{})
+	fc.releases = nil
+
+	start := assign.Node()
+	for _, pos := range releases {
+		if pos < start.Pos() {
+			return false, false
+		}
+	}
+
+	body := enclosingBody(assign)
+	if body == nil || obj.Pos() < body.Pos() || obj.Pos() >= body.End() {
+		return false, false
+	}
+
+	for n := range reassigns {
+		if n.Pos() < body.Pos() || n.End() > body.End() {
+			// reassigned in a closure: the graph of this body doesn't see it
+			return false, false
+		}
+	}
+
+	block, idx := findNode(fc.cfgOf(body), start)
+	if block == nil {
+		return false, false
+	}
+
+	pc := &pathCheck{fc: fc, obj: obj, field: field, start: start, releases: releases, visited: map[visitKey]bool{}}
+
+	return pc.reachesRelease(block, idx+1, reassigns), true
+}
+
+// reachesRelease reports whether a release is reachable from the idx-th
+// node of b without going through a reassignment or back to the start.
+func (pc *pathCheck) reachesRelease(b *cfg.Block, idx int, reassigns map[ast.Node]bool) bool {
+	for i := idx; i < len(b.Nodes); i++ {
+		n := b.Nodes[i]
+
+		if pc.releasesIn(n) {
+			return true
+		}
+
+		if reassigns[n] || n == pc.start {
+			return false
+		}
+
+		if _, ok := n.(*ast.ReturnStmt); ok {
+			return false
+		}
+	}
+
+	for _, s := range b.Succs {
+		key := visitKey{s.Index, false}
+		if pc.visited[key] {
+			continue
+		}
+
+		pc.visited[key] = true
+
+		if pc.reachesRelease(s, 0, reassigns) {
+			return true
+		}
+	}
+
+	return false
 }

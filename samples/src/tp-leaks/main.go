@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -156,6 +157,33 @@ func useChecked(req *http.Request) error {
 	_, err := doChecked(req) // want `_.Body \(io.ReadCloser\) was not closed`
 
 	return err
+}
+
+// review #0: an error logged through a variadic ...any isn't an assertion
+type logger struct{}
+
+func (logger) Error(args ...any) {}
+
+func loggedError(log logger) {
+	f, err := os.Open("logged") // want `f \(\*os.File\) was not closed`
+	log.Error(err)
+	_ = f.Name()
+}
+
+// review #1: reassigning the variable loses the first closer
+func reassigned() {
+	f, _ := os.Open("first") // want `f \(\*os.File\) was not closed`
+	f, _ = os.Open("second")
+	defer f.Close()
+}
+
+// review #2/#7: a connection accepted from a listener must be closed
+func accepted() {
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer ln.Close()
+
+	c, _ := ln.Accept() // want `c \(net.Conn\) was not closed`
+	_ = c.RemoteAddr()
 }
 
 // a closure that doesn't escape doesn't own what it captures

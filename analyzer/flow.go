@@ -215,7 +215,7 @@ func (fc *funcCtx) checkTarget(assign inspector.Cursor, target ast.Expr, rc resu
 	if rc.info.direct {
 		desc := fmt.Sprintf("%s (%s)", id.Name, rc.typ.String())
 
-		if obj == nil || !fc.objConsumed(obj, "", map[types.Object]bool{}) {
+		if obj == nil || !fc.valueConsumed(assign, obj, "") {
 			fc.c.pass.Reportf(id.Pos(), "%s was not closed", desc)
 		} else if checkPaths {
 			fc.checkPaths(assign, id, obj, "", desc, rc.typ)
@@ -227,7 +227,7 @@ func (fc *funcCtx) checkTarget(assign inspector.Cursor, target ast.Expr, rc resu
 	for _, f := range rc.info.fields {
 		desc := fmt.Sprintf("%s.%s (%s)", id.Name, f.Name(), f.Type().String())
 
-		if obj == nil || !fc.objConsumed(obj, f.Name(), map[types.Object]bool{}) {
+		if obj == nil || !fc.valueConsumed(assign, obj, f.Name()) {
 			fc.c.pass.Reportf(id.Pos(), "%s was not closed", desc)
 		} else if checkPaths {
 			fc.checkPaths(assign, id, obj, f.Name(), desc, f.Type())
@@ -237,7 +237,23 @@ func (fc *funcCtx) checkTarget(assign inspector.Cursor, target ast.Expr, rc resu
 
 // errorAssertionPrefixes are prefixes of assertion functions, like those of
 // testify, that check that an error is not nil.
-var errorAssertionPrefixes = []string{"Error", "EqualError", "NotNil"}
+var errorAssertionPrefixes = []string{"Error", "EqualError"}
+
+// isErrorParam reports whether the idx-th parameter of fn, which isn't
+// variadic, has type error.
+func isErrorParam(fn *types.Func, idx int) bool {
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok {
+		return false
+	}
+
+	params := sig.Params()
+	if idx >= params.Len() || (sig.Variadic() && idx >= params.Len()-1) {
+		return false
+	}
+
+	return types.Identical(params.At(idx).Type(), types.Universe.Lookup("error").Type())
+}
 
 // errorIsExpected reports whether the error assigned among lhs is asserted
 // to be non-nil by the statement that uses it next, as in
@@ -261,7 +277,7 @@ func (fc *funcCtx) errorIsExpected(assign inspector.Cursor, lhs []ast.Expr) bool
 				continue
 			}
 
-			pcur, kind, _ := parentSkippingParens(use)
+			pcur, kind, argIdx := parentSkippingParens(use)
 
 			call, ok := pcur.Node().(*ast.CallExpr)
 			if !ok || kind != edge.CallExpr_Args {
@@ -273,9 +289,17 @@ func (fc *funcCtx) errorIsExpected(assign inspector.Cursor, lhs []ast.Expr) bool
 				return false
 			}
 
+			if strings.HasPrefix(fn.Name(), "NotNil") {
+				// assert.NotNil(t, err) takes the error as an interface{}
+				return true
+			}
+
+			// require.Error(t, err) takes an error; log.Error(err) and
+			// t.Errorf("%v", err) take it as a variadic ...any, so they
+			// aren't assertions
 			for _, prefix := range errorAssertionPrefixes {
 				if strings.HasPrefix(fn.Name(), prefix) {
-					return true
+					return isErrorParam(fn, argIdx)
 				}
 			}
 
@@ -304,6 +328,21 @@ func (fc *funcCtx) comparedWithNonNilError(call *ast.CallExpr, errVal ast.Node) 
 	}
 
 	return false
+}
+
+// valueConsumed reports whether the closer that assign stores in obj (or
+// in its field) is released. When obj is reassigned, the release must be
+// reachable before the next assignment replaces the value.
+func (fc *funcCtx) valueConsumed(assign inspector.Cursor, obj types.Object, field string) bool {
+	if !fc.objConsumed(obj, field, map[types.Object]bool{}) {
+		return false
+	}
+
+	if released, ok := fc.releasedBeforeReassigned(assign, obj, field); ok {
+		return released
+	}
+
+	return true
 }
 
 // isLocal reports whether obj is a variable local to the function enclosing
@@ -496,7 +535,13 @@ func (fc *funcCtx) argTakesOwnership(cur inspector.Cursor, idx int) bool {
 		}
 	}
 
-	sig, ok := info.TypeOf(call.Fun).Underlying().(*types.Signature)
+	funType := info.TypeOf(call.Fun)
+	if funType == nil {
+		// an ill-typed call: assume it's handed off
+		return true
+	}
+
+	sig, ok := funType.Underlying().(*types.Signature)
 	if !ok {
 		return true
 	}

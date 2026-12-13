@@ -158,4 +158,60 @@ func shadow() {
 	}
 }
 
+// assigned on either branch and closed after both
+func eitherBranch(primary bool) {
+	var f *os.File
+	var err error
+
+	if primary {
+		f, err = os.Open("primary")
+	} else {
+		f, err = os.Open("secondary")
+	}
+	if err != nil {
+		return
+	}
+	defer f.Close()
+}
+
+// the old value is handed to the call that replaces it
+func reopen(f *os.File) (*os.File, error) {
+	_ = f.Close()
+
+	return os.Open(f.Name())
+}
+
+func reopened() {
+	f, err := os.Open("r")
+	if err != nil {
+		return
+	}
+
+	f, err = reopen(f)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+}
+
+// closed on every iteration before being replaced
+func retryLoop(url string) {
+	var res *http.Response
+	var err error
+
+	for i := 0; i < 3; i++ {
+		res, err = http.Get(url)
+		if err == nil && res.StatusCode == http.StatusOK {
+			break
+		}
+		if err == nil {
+			res.Body.Close()
+		}
+	}
+	if err != nil {
+		return
+	}
+	defer res.Body.Close()
+}
+
 func main() {}

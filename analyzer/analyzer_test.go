@@ -27,6 +27,8 @@ var samplePackages = []string{
 	"fp-generated",
 	"fp-ownership",
 	"tp-leaks",
+	"fp-test-doubles",
+	"paths-off",
 }
 
 func Test(t *testing.T) {
@@ -52,5 +54,13 @@ func TestCheckPaths(t *testing.T) {
 
 	t.Cleanup(func() { _ = Analyzer.Flags.Set("check-paths", "false") })
 
-	analysistest.Run(t, path, Analyzer, append([]string{"paths"}, samplePackages...)...)
+	packages := []string{"paths"}
+
+	for _, p := range samplePackages {
+		if p != "paths-off" { // it asserts that the check is off by default
+			packages = append(packages, p)
+		}
+	}
+
+	analysistest.Run(t, path, Analyzer, packages...)
 }

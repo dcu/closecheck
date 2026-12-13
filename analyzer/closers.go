@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/tools/go/types/typeutil"
@@ -120,7 +121,7 @@ var ignoredStructs = map[string]bool{
 // and other names, like (*tls.Conn).NetConn, are taken to be getters for a
 // resource owned by the receiver.
 var acquirePrefixes = []string{
-	"Accept", "Acquire", "Clone", "Connect", "Create", "Dial", "Dup",
+	"Accept", "Acquire", "Borrow", "Clone", "Connect", "Create", "Dial", "Dup",
 	"Listen", "New", "Next", "Open", "Subscribe",
 }
 
@@ -242,12 +243,16 @@ func (c *checker) callResultClosers(call *ast.CallExpr) []resultCloser {
 	case *types.Builtin:
 		return nil
 	case *types.Func:
-		if isTestDoubleName(callee.Name()) {
+		if c.inTestCode(call.Pos()) && isTestDoubleName(callee.Name()) {
 			// InitMockClient(), NewFakeConn(): test doubles hold no resources
 			return nil
 		}
 
 		results = c.filterOwnedResults(callee, results)
+	}
+
+	if !c.inTestCode(call.Pos()) {
+		return results
 	}
 
 	kept := results[:0:0]
@@ -259,6 +264,29 @@ func (c *checker) callResultClosers(call *ast.CallExpr) []resultCloser {
 	}
 
 	return kept
+}
+
+// inTestCode reports whether pos is in a test file, or in a file holding
+// test doubles like client_mock.go. Closers are only taken for test doubles
+// there: in production code, a fakePool may hold real descriptors.
+func (c *checker) inTestCode(pos token.Pos) bool {
+	f := c.pass.Fset.File(pos)
+	if f == nil {
+		return false
+	}
+
+	name := strings.ToLower(filepath.Base(f.Name()))
+	if strings.HasSuffix(name, "_test.go") {
+		return true
+	}
+
+	for _, word := range []string{"mock", "fake", "stub"} {
+		if strings.Contains(name, word) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // testDoublePackages are package names that hold test doubles.

@@ -54,7 +54,14 @@ These don't need to be closed and aren't reported:
 - the read side of `io.Pipe`;
 - `debug/elf.NewFile` and its `macho`, `pe` and `plan9obj` siblings, whose `Close` has no effect;
 - getters: functions of the current package that only return a field, a parameter or a package variable, and methods of other packages (or interface methods) with no parameters whose name doesn't start with an acquiring verb like `Open`, `New`, `Dial`, `Accept`, `Next` or `Get` (so `(*tls.Conn).NetConn()` is a getter, `listener.Accept()` is not);
-- functions of the current package that release what they return on every path, like a helper that reads and closes a response body but still returns the response for its status code.
+- functions of the current package that release what they return on every path, like a helper that reads and closes a response body but still returns the response for its status code;
+- `net/http.MaxBytesReader`, which wraps a request body the server closes, and the parts returned by `(*multipart.Reader).NextPart`, which the reader closes;
+- the `compress/gzip`, `zlib`, `flate` and `lzw` readers, whose `Close` releases nothing (their writers are still checked: `Close` flushes them);
+- test doubles, in test files and in files named like `*mock*`, `*fake*` or `*stub*`: values of types, and results of functions, named `Mock…`, `Fake…` or `Stub…`, or from packages named `mock`, `mocks`, `fake`, `fakes`, `stub` or `stubs`.
+
+Besides `Close` and `CloseWithError`, `Send` and `Abort` release a ClickHouse `driver.Batch` (`github.com/ClickHouse/clickhouse-go/v2/lib/driver`).
+
+When a variable holding a closer is assigned again, the first value must be released before it's replaced.
 
 Generated files are skipped.
 
@@ -75,7 +82,7 @@ defer res.Body.Close()
 
 It also catches a loop that skips to its next iteration without closing what it obtained, as in a retry loop that gives up on a response.
 
-Paths where the error returned with the closer is non-nil (`err != nil`, `errors.Is(err, …)`, while `err` isn't reassigned) or where the closer is `nil` are ignored, as are paths that end in `panic`, `os.Exit`, `log.Fatal` or `t.Fatal`. Writers whose `Close` only flushes data (`gzip.Writer`, `zip.Writer`, `multipart.Writer`, …) aren't checked on error paths, where their output is discarded anyway.
+Paths where the error returned with the closer is non-nil (`err != nil`, `errors.Is(err, …)`, while `err` isn't reassigned) or where the closer is `nil` are ignored, as are paths that end in `panic`, `os.Exit`, `log.Fatal` or `t.Fatal`. Writers whose `Close` only flushes data aren't checked on error paths, where their output is discarded anyway: the `compress/gzip`, `zlib`, `flate` and `lzw` writers, `archive/zip` and `archive/tar` writers, `mime/multipart` and `mime/quotedprintable` writers, `gopkg.in/yaml.v3.Encoder` and `github.com/xuri/excelize/v2.File`.
 
 ### Performance
 

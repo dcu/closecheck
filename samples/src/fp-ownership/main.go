@@ -235,20 +235,6 @@ func derefIntoGlobal() {
 	lastResult = *rowsFromQuery()
 }
 
-// test doubles hold no resources
-type MockConn struct{ net.Conn }
-
-func (m *MockConn) Close() error { return nil }
-
-func newMockConn() (*MockConn, error) { return &MockConn{}, nil }
-
-func InitMockWithClient() (net.Conn, error) { return &MockConn{}, nil }
-
-func testDoubles() {
-	_, _ = newMockConn()
-	_, _ = InitMockWithClient()
-}
-
 // the call is expected to fail, so the closer is nil
 type assertions struct{}
 

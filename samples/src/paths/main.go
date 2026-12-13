@@ -75,6 +75,36 @@ func retryWithoutClose(req *http.Request) (*http.Response, error) {
 	return nil, errBadStatus
 }
 
+// review #5: declared with var
+func varDeclared(url string) error {
+	var res, err = http.Get(url) // want `res.Body \(io.ReadCloser\) is not closed on the path that returns at line \d+`
+	if err != nil {
+		return err
+	}
+	if res.StatusCode != http.StatusOK {
+		return errBadStatus
+	}
+	defer res.Body.Close()
+
+	return nil
+}
+
+// replaced on one branch before being closed
+func replacedOnOneBranch(fallback bool) {
+	f, err := os.Open("a") // want `f \(\*os.File\) is not closed before it's reassigned at line \d+`
+	if err != nil {
+		return
+	}
+
+	if fallback {
+		f, err = os.Open("b")
+		if err != nil {
+			return
+		}
+	}
+	defer f.Close()
+}
+
 // --- none of these should be reported ---
 
 // a writer whose Close only flushes, abandoned on an error path
